@@ -79,12 +79,12 @@ Hai nhánh A/B là hai cấu hình thực nghiệm riêng, không chạy cả ha
 
 | Thành viên | Phụ trách chính | Đầu ra bàn giao |
 |---|---|---|
-| 1 | Preprocessing, Segmentation, Greedy, Exact & Abbreviation Matching | Phương án phân tách, dữ liệu chuẩn hóa, kết quả exact/alias và đoạn chưa khớp |
+| 1 | Preprocessing, Segmentation, Greedy, Exact & Abbreviation Matching, Final Selection | `prepare()` và `select()`; phương án phân tách, kết quả exact/alias, áp ngưỡng fuzzy và chốt ba trường |
 | 2 | N-gram Inverted Index & Top-K Candidate Retrieval | Danh sách ứng viên, điểm N-gram, cơ chế fallback, báo cáo Recall@K |
 | 3 | Damerau–Levenshtein Reranking (Method A) | Hàm similarity, danh sách xếp hạng, kết quả thực nghiệm A |
 | 4 | Jaro–Winkler Reranking (Method B) & Benchmark | Hàm similarity, danh sách xếp hạng, kết quả thực nghiệm B và bảng so sánh |
 
-### 3.1. Thành viên 1 — Preprocessing, Segmentation, Exact & Abbreviation Matching
+### 3.1. Thành viên 1 — Preprocessing, Segmentation, Exact & Abbreviation Matching, Final Selection
 
 **Mục tiêu:** Xử lý đầu vào, xác định các thành phần có thể phân tách và giải quyết nhanh các trường hợp không cần fuzzy matching.
 
@@ -148,7 +148,12 @@ def abbreviation_match(self, text: str, field: str) -> list[str]: ...
 
 `segment_address()` luôn trả về danh sách phương án (một phần tử nếu tách chắc chắn). Hai hàm match trả về danh sách tên gốc: `[]` khi chưa tìm thấy, một tên nếu khớp duy nhất, nhiều tên nếu nhập nhằng. Khi cần truyền kết quả exact, sử dụng cấu trúc dữ liệu chung ở mục 4.
 
-**Bàn giao:** Module tiền xử lý và tra cứu, test cho trường rỗng, địa chỉ có/không có dấu phẩy, viết tắt hỗn hợp, alias trùng và tên đường có số.
+#### Công việc D: Chọn kết quả cuối và áp ngưỡng
+
+- Triển khai `select(evaluated_plans)` trong `members/tv1_preprocessing.py` theo hợp đồng ở README. Giữ trường `resolved`, trả `""` cho `missing`. Với `unresolved`, chỉ xét ứng viên có điểm rerank lớn hơn hoặc bằng ngưỡng đã chốt; nếu không có ứng viên đạt, trả `""` cho trường đó. Không áp ngưỡng lên điểm retrieval.
+- Chọn phương án phân tách cuối dựa trên các ứng viên đủ điều kiện. TV3/TV4 chỉ chấm điểm, không lọc ứng viên theo ngưỡng. `0,40` là giả định thử nghiệm có điều kiện như mục 1, không phải ngưỡng bắt buộc chung cho A/B.
+
+**Bàn giao:** `build(catalog)` trả về hai hàm `prepare()` và `select()`. Test trường rỗng, địa chỉ có/không có dấu phẩy, viết tắt hỗn hợp, alias trùng, tên đường có số và trường fuzzy có điểm dưới/bằng ngưỡng.
 
 ### 3.2. Thành viên 2 — N-gram Inverted Index
 
@@ -292,61 +297,20 @@ def rerank_jw(self, text: str, candidates: list[dict]) -> list[dict]: ...
 - `field`: chỉ nhận `street`, `ward`, `province`.
 - Một phương án phân tách: dictionary gồm ba đoạn chuỗi chưa nhất thiết chuẩn.
 - Trạng thái nội bộ: `missing` (có bằng chứng trường không tồn tại), `resolved` (khớp chắc chắn), `unresolved` (còn cần matching). Phân biệt `missing` và `unresolved`; không dùng `""` để biểu diễn cả hai khi còn xử lý nội bộ.
-- Mỗi candidate: `name` (tên gốc), `variant` (dạng truy xuất), `retrieval_score` ([0,1]); reranker bổ sung `rerank_score` ([0,1]). Điểm cao hơn luôn tốt hơn.
+- `Candidate` chứa `name` (tên gốc), `variant` (dạng chuẩn hóa), `retrieval_score` và `variants` tùy chọn. Reranker trả `RankedCandidate(candidate, score)`. Hai loại điểm đều thuộc [0, 1], nhưng chỉ `score` được dùng để áp ngưỡng chấp nhận.
 - Khi có nhiều alias hoặc cách chuẩn hóa, dùng chung tập biến thể và quy tắc lựa chọn điểm cho cả A/B. Không dùng danh mục khác nhau giữa hai phương pháp.
 - Nếu danh mục không có quan hệ Street–Ward–Province, không tự suy ra quan hệ địa lý từ ba danh sách độc lập. Chỉ dùng ánh xạ địa lý nếu có dữ liệu đáng tin cậy và được phép.
 
 ### 4.2. Hàm điều phối chung
 
-Mã giả Python dưới đây mô tả interface và luồng tích hợp, chưa phải code chạy hoàn chỉnh:
+Khung phát triển dùng `contracts.py` làm hợp đồng và `solution.py` làm bộ điều phối. `Solution.from_catalog(catalog, method, k=...)` lấy `prepare` và `select` từ TV1, `retrieve` từ TV2, và `rerank` từ TV3 **hoặc** TV4. Luồng của `process(address)`:
 
-```python
-class Solution:
-    def __init__(self):
-        # Đọc danh mục từ đường dẫn của notebook.
-        # Khởi tạo exact/alias maps và N-gram indexes một lần.
-        ...
+1. Trả ba trường rỗng nếu địa chỉ rỗng; nếu không, gọi `prepare(address)` để lấy phương án tách và trạng thái từng trường.
+2. Với mỗi trường `unresolved` có truy vấn, gọi `retrieve(query, field, k)` rồi gộp ứng viên trùng tên và các biến thể do TV1 bổ sung.
+3. Gọi `rerank(query, candidates)` của phương pháp đang chạy. Khung sắp thứ tự theo điểm rerank, rồi điểm retrieval, rồi tên gốc.
+4. Chuyển các cặp `(plan, ranked_by_field)` cho `select(evaluated_plans)` của TV1 để áp ngưỡng và trả kết quả cuối.
 
-    def process(self, s: str):
-        return self.process_with_method(s, self.method)
-
-    def process_with_method(self, s: str, method: str):
-        if not s or not s.strip():
-            return {"street": "", "ward": "", "province": ""}
-
-        plans = self.segment_address(s)  # Bước 1
-        evaluated = []
-
-        for plan in plans:
-            # Bước 2: Exact + alias, Greedy hỗ trợ ranh giới.
-            state = self.resolve_exact_and_alias(plan)
-
-            for field in ("street", "ward", "province"):
-                if state[field]["status"] in ("missing", "resolved"):
-                    continue
-
-                text = state[field]["query"]
-                # Bước 3: Cùng một tập ứng viên cho cả hai phương pháp.
-                candidates = self.retrieve_candidates(text, field, k=self.k)
-                candidates = self.merge_alias_candidates(candidates, state[field])
-
-                # Bước 4: Chỉ thay đổi reranking khi so sánh A/B.
-                if method == "dl":
-                    ranked = self.rerank_dl(text, candidates)
-                elif method == "jw":
-                    ranked = self.rerank_jw(text, candidates)
-                else:
-                    raise ValueError("Unknown reranking method")
-
-                self.update_field_state(state, field, ranked, method)
-
-            evaluated.append(state)
-
-        # Bước 5: Chọn phương án phân tách và tên cuối cùng.
-        return self.select_best_result(evaluated)
-```
-
-Các hàm `resolve_exact_and_alias`, `merge_alias_candidates`, `update_field_state`, `select_best_result` là phần tích hợp nhóm cần hoàn thiện. Thành viên 1 chủ trì ghép pipeline và Final Selection; thành viên 2–4 phối hợp thống nhất candidate, threshold và scoring. Khởi tạo `self.method`, `self.k` và các cấu hình trong `__init__()`; notebook nộp bài dùng cấu hình đã chọn.
+Constructor nhận các hàm từ bên ngoài chỉ dùng khi phát triển và test. TV1 chủ trì chuyển các hàm vào `Solution` của notebook khi đóng gói; xem mục 7.
 
 ### 4.3. Final Selection
 
@@ -463,17 +427,19 @@ Cấu trúc làm việc nội bộ đề xuất:
 ```text
 address-segmentation/
 ├── data/                         # Danh mục và public.json (không sửa đáp án)
-├── preprocessing.py              # Thành viên 1
-├── ngram_index.py                 # Thành viên 2
-├── damerau_levenshtein.py          # Thành viên 3
-├── jaro_winkler.py                 # Thành viên 4
-├── solution.py                    # Tích hợp, cả nhóm; TV1 chủ trì
-├── benchmark.py                   # Thành viên 4 chủ trì
+├── members/
+│   ├── tv1_preprocessing.py       # Chuẩn bị và chọn kết quả
+│   ├── tv2_retrieval.py           # Truy xuất ứng viên
+│   ├── tv3_reranker.py            # Method A
+│   └── tv4_reranker.py            # Method B
+├── contracts.py                   # Hợp đồng chung
+├── solution.py                    # Điều phối khi phát triển
+├── benchmark_public.py            # Đo rerank riêng và toàn pipeline
 ├── tests/                         # Test từng module và integration
 └── README.md
 ```
 
-Cấu trúc trên chỉ dùng khi phát triển. Khi nộp, tích hợp toàn bộ hàm cần thiết vào class `Solution` của notebook theo Quick Start; không phụ thuộc các file module nội bộ nếu chúng không được cung cấp lúc chấm.
+Cấu trúc trên chỉ dùng khi phát triển. Sau khi merge các PR và chọn cấu hình, TV1 chủ trì đưa phần triển khai cần thiết và logic điều phối vào `class Solution` của notebook mẫu. `__init__()` tự đọc danh mục theo đường dẫn notebook và khởi tạo index/cấu hình một lần; `process(address)` trả đúng ba trường. Không truyền bốn hàm vào constructor nộp bài, không import module nội bộ của repo, không sửa hai cell chấm. Chạy **Run all** trong môi trường sạch, **Clear all outputs**, rồi nộp cả `Group_xx.ipynb` và `Group_xx.py` theo Quick Start. Xem hướng dẫn chi tiết trong README.
 
 | Giai đoạn | Công việc | Kết quả |
 |---|---|---|
@@ -507,7 +473,7 @@ Khi phát triển song song, thành viên 2 có thể dùng danh mục chuẩn h
 
 ## 10. Tài liệu tham chiếu
 
-- `3. Address segmentation(2).pdf`: đề bài chính thức; trang 6 mô tả input/output, trang 7 quy mô dữ liệu, trang 11 yêu cầu thời gian, cách tính điểm và quy định không sử dụng Machine Learning.
+- `3. Address segmentation.pdf`: đề bài chính thức; trang 6 mô tả input/output, trang 7 quy mô dữ liệu, trang 11 yêu cầu thời gian, cách tính điểm và quy định không sử dụng Machine Learning.
 - `Quick start_v2 - Google Tài liệu.pdf`: hướng dẫn notebook, cấu trúc `Solution`, cách chạy, chấm và nộp bài.
 - `v2_2_level_address-20260415T110839Z-3-001.zip`: bộ public testcase và ba danh mục địa chỉ.
 - Thông tin bổ sung từ giảng viên do thành viên nhóm cung cấp: sai lệch matching tới 60% và chuỗi rỗng trả `""`.

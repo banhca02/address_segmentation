@@ -6,7 +6,7 @@ cho đến khi thành viên phụ trách đưa bản triển khai vào bằng PR
 
 | Chủ sở hữu | File chính | Hợp đồng |
 |---|---|---|
-| TV1 | `members/tv1_preprocessing.py` | `build(catalog) -> (prepare, select)`; tách, chuẩn hóa, exact/alias và chọn kết quả cuối. |
+| TV1 | `members/tv1_preprocessing.py` | `build(catalog) -> (prepare, select)`; tách, chuẩn hóa, exact/alias, áp ngưỡng chấp nhận và chọn kết quả cuối. |
 | TV2 | `members/tv2_retrieval.py` | `build(catalog) -> retrieve`; `retrieve(query, field, k)` trả tối đa K `Candidate`, không chọn đáp án cuối. |
 | TV3 | `members/tv3_reranker.py` | `build(catalog) -> rerank`; Method A, ghi rõ biến thể khoảng cách dùng thực tế. |
 | TV4 | `members/tv4_reranker.py` | `build(catalog) -> rerank`; Method B (Jaro–Winkler). |
@@ -26,9 +26,18 @@ Khởi tạo index/cache trong `build()`, không đọc dữ liệu chấm trong
   không cắt Top-K, không lọc theo ngưỡng và không sửa/tạo thêm ứng viên. Chấm
   `variant` và các `variants` đã nhận, giữ điểm tốt nhất. Điểm `[0, 1]`, cao hơn
   tốt hơn. Khung sắp thứ tự theo điểm rerank, rồi điểm retrieval, rồi tên gốc.
-- `select(evaluated_plans)` nhận danh sách cặp `(plan, ranked_by_field)`, giữ
-  các trường đã khớp chắc chắn, quyết định phương án cuối và trả dict đúng ba
-  trường, dùng `""` khi không có kết quả. Không tự suy ra quan hệ địa lý.
+- `select(evaluated_plans)` của **TV1** nhận các cặp `(plan, ranked_by_field)`.
+  Giữ nguyên trường `resolved`, trả `""` cho `missing`. Với `unresolved`, chỉ
+  xét ứng viên có `RankedCandidate.score >= ngưỡng chấp nhận` (không dùng
+  `retrieval_score` làm ngưỡng); nếu không có ứng viên đạt thì trả `""` cho
+  trường đó. TV1 chọn phương án cuối và trả dict đúng ba trường. Không tự suy
+  ra quan hệ địa lý. TV3/TV4 không áp ngưỡng trong `rerank()`.
+
+`0,40` chỉ là ngưỡng thử nghiệm nếu sai lệch `60%` được hiểu là khoảng cách
+chỉnh sửa chuẩn hóa và similarity bằng `1 - khoảng cách chuẩn hóa`. Không
+mặc định quy đổi ngưỡng đó sang Jaro–Winkler. Nhóm xác nhận thước đo và ngưỡng
+trước khi chốt; nếu cần ngưỡng riêng theo phương pháp, thống nhất cách truyền
+cấu hình vào `select` qua PR hợp đồng riêng. Khung hiện chưa có ngưỡng mặc định.
 
 ## Cách mở PR tránh đụng file
 
@@ -97,3 +106,27 @@ Báo cáo gồm accuracy từng trường, đúng cả địa chỉ, thời
 gian trung bình/P95/tối đa và danh sách sai khi dùng `--output`. Đây không phải
 điểm notebook chấm chính thức. Unit test của khung dùng thành phần giả lập
 để kiểm tra luồng; không dùng chúng làm kết quả so sánh phương pháp.
+
+## Từ khung phát triển đến notebook nộp bài
+
+`solution.py` hiện nhận các hàm từ bên ngoài để nhóm làm PR độc lập và test
+từng phần. Đây là **giao diện nội bộ**, không phải constructor nộp bài. Sau khi
+các PR được merge và nhóm chọn phương pháp, **TV1 chủ trì việc đóng gói**,
+TV2–TV4 bàn giao các hàm và cùng kiểm tra kết quả:
+
+1. Dùng notebook mẫu của môn. Đưa các hàm cần dùng của TV1, TV2, reranker được
+   chọn và logic điều phối vào `class Solution` ở cell 5 theo Quick Start.
+   Không để bài nộp phụ thuộc `import members...`, `contracts.py` hay các
+   module nội bộ của repo. Không đưa benchmark hoặc test vào class nộp.
+2. `Solution.__init__()` đọc ba danh mục từ đường dẫn notebook cung cấp và
+   dựng index, bảng tra cứu, cấu hình phương pháp và ngưỡng một lần. Giữ
+   cách khởi tạo mà cell chấm mong đợi; không yêu cầu cell chấm truyền bốn
+   hàm như constructor dùng khi phát triển.
+3. `Solution.process(address)` chạy thuật toán và trả đúng `street`, `ward`,
+   `province`. Không đọc lại danh mục mỗi lần gọi hoặc dùng `public.json`
+   làm đầu vào dự đoán.
+4. Giữ nguyên hai cell chấm. Chạy **Run all** trong môi trường sạch không có
+   module local của repo, kiểm tra kết quả, rồi **Clear all outputs** và chuẩn
+   bị cả `Group_xx.ipynb` và `Group_xx.py` theo Quick Start.
+
+Đây là bước bàn giao sau tích hợp; nhánh khung chưa chứa notebook nộp bài.
