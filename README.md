@@ -1,0 +1,77 @@
+# Address Segmentation — khung cho 4 Pull Request
+
+Nhánh đích: `feature/solution-orchestration`. Nhánh này chỉ cung cấp hợp đồng,
+hàm điều phối và benchmark. Các file trong `members/` báo `ComponentNotReady`
+cho đến khi thành viên phụ trách đưa bản triển khai vào bằng PR.
+
+| Chủ sở hữu | File chính | Hợp đồng |
+|---|---|---|
+| TV1 | `members/tv1_preprocessing.py` | `build(catalog) -> (prepare, select)`; tách, chuẩn hóa, exact/alias và chọn kết quả cuối. |
+| TV2 | `members/tv2_retrieval.py` | `build(catalog) -> retrieve`; `retrieve(query, field, k)` trả tối đa K `Candidate`, không chọn đáp án cuối. |
+| TV3 | `members/tv3_reranker.py` | `build(catalog) -> rerank`; Method A, ghi rõ biến thể khoảng cách dùng thực tế. |
+| TV4 | `members/tv4_reranker.py` | `build(catalog) -> rerank`; Method B (Jaro–Winkler). |
+
+`catalog` ánh xạ `street`, `ward`, `province` tới các tên gốc từ danh mục.
+Khởi tạo index/cache trong `build()`, không đọc dữ liệu chấm trong module thành viên.
+
+- `prepare(address)` trả danh sách phương án. Mỗi phương án có đủ ba trường
+  `FieldPlan`: `missing` nếu thiếu, `resolved` nếu đã chắc chắn (`name` là tên
+  gốc), `unresolved` nếu cần tìm thêm (`query` là chuỗi đã chuẩn hóa). Ứng viên
+  alias nhập nhằng đi vào `extra_candidates`.
+- `retrieve(query, field, k)` trả `Candidate(name, variant, retrieval_score, variants)`.
+  Tên phải thuộc đúng danh mục, điểm retrieval trong `[0, 1]`. Dùng thứ tự ổn
+  định, không phụ thuộc phương pháp rerank. Ưu tiên bản không dấu, chữ thường
+  và khoảng trắng đơn cho `query`/`variant`, cùng quy ước cho hai phương pháp.
+- `rerank(query, candidates)` trả **đúng một `RankedCandidate` cho mỗi ứng viên**,
+  không cắt Top-K, không lọc theo ngưỡng và không sửa/tạo thêm ứng viên. Chấm
+  `variant` và các `variants` đã nhận, giữ điểm tốt nhất. Điểm `[0, 1]`, cao hơn
+  tốt hơn. Khung sắp thứ tự theo điểm rerank, rồi điểm retrieval, rồi tên gốc.
+- `select(evaluated_plans)` nhận danh sách cặp `(plan, ranked_by_field)`, giữ
+  các trường đã khớp chắc chắn, quyết định phương án cuối và trả dict đúng ba
+  trường, dùng `""` khi không có kết quả. Không tự suy ra quan hệ địa lý.
+
+## Cách mở PR tránh đụng file
+
+Mỗi người tạo nhánh PR từ khung mới, sau đó đưa **chỉ phần code của mình** vào
+file được phân công (có thể thêm helper riêng và `tests/test_tvN_*.py`). Không
+merge nguyên nhánh cũ nếu nhánh đó chứa file dùng chung hoặc khác layout.
+Giữ nhánh cũ để lấy lại code. Thay đổi `contracts.py`, `solution.py`, benchmark
+hoặc quy ước chung đi qua PR riêng do nhóm thống nhất.
+
+```powershell
+git fetch origin
+git switch -c feature/tv3-scaffold origin/feature/solution-orchestration
+# Đưa code TV3 vào members/tv3_reranker.py, rồi commit và push nhánh TV3.
+git push -u origin feature/tv3-scaffold
+```
+
+Khi mở PR, chọn **base `feature/solution-orchestration`** và **compare nhánh
+của thành viên**. Người đã checkout nhánh đích đời cũ nên giữ bản local và tạo
+nhánh mới từ `origin/...` như trên, không dùng `git pull` để gộp hai lịch sử.
+
+## Hai phần benchmark public
+
+Giữ `public.json` và ba `public_list_{street,ward,province}.txt` cùng thư mục
+ngoài repo. JSON là mảng mẫu `address`/`result`; `result` chỉ dùng để chấm.
+
+```powershell
+$publicJson = 'C:\path\to\public.json'
+py -3 -B -m unittest discover -s tests -v
+py -3 -B benchmark_public.py $publicJson --mode rerank --output rerank-report.json
+py -3 -B benchmark_public.py $publicJson --mode pipeline --k 20 --output pipeline-report.json
+```
+
+1. **`rerank`** (cần TV3 và TV4): tách theo dấu phẩy và chuẩn hóa bằng một bộ
+   quy tắc cố định chỉ phục vụ phép đo. Mỗi trường chấm **toàn bộ** danh mục
+   bằng cả hai phương pháp, không TV1, không N-gram, không Top-K và không bỏ
+   qua trường khớp exact. Phép đo này dành cho định dạng public ba đoạn.
+2. **`pipeline`** (cần TV1, TV2 và reranker đang chạy): TV1 chuẩn bị → TV2
+   lấy Top-K cho trường chưa khớp → TV3 hoặc TV4 chấm → TV1 chọn kết quả.
+   Hai lượt dùng cùng quy tắc và K. Thời gian tính cả xử lý trong `process()`;
+   không tính đọc file hay khởi tạo module.
+
+Cả hai chế độ mặc định chạy TV3 và TV4; chọn `--method tv3` hoặc `--method tv4`
+nếu mới có một PR. Báo cáo gồm accuracy từng trường, đúng cả địa chỉ, thời
+gian trung bình/P95/tối đa và danh sách sai khi dùng `--output`. Đây không phải
+điểm notebook chấm chính thức. Unit test của khung dùng thành phần giả lập
+để kiểm tra luồng; không dùng chúng làm kết quả so sánh phương pháp.
