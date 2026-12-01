@@ -49,29 +49,51 @@ Khi mở PR, chọn **base `feature/solution-orchestration`** và **compare nhá
 của thành viên**. Người đã checkout nhánh đích đời cũ nên giữ bản local và tạo
 nhánh mới từ `origin/...` như trên, không dùng `git pull` để gộp hai lịch sử.
 
-## Hai phần benchmark public
+## Cách chạy sau khi clone
 
-Giữ `public.json` và ba `public_list_{street,ward,province}.txt` cùng thư mục
-ngoài repo. JSON là mảng mẫu `address`/`result`; `result` chỉ dùng để chấm.
+Cần Python 3.10 trở lên, không cần cài thư viện ngoài. Clone đúng nhánh đích
+và chạy lệnh từ thư mục repo (PowerShell):
 
 ```powershell
-$publicJson = 'C:\path\to\public.json'
+git clone --branch feature/solution-orchestration https://github.com/banhca02/address_segmentation.git
+Set-Location address_segmentation
 py -3 -B -m unittest discover -s tests -v
-py -3 -B benchmark_public.py $publicJson --mode rerank --output rerank-report.json
-py -3 -B benchmark_public.py $publicJson --mode pipeline --k 20 --output pipeline-report.json
 ```
 
-1. **`rerank`** (cần TV3 và TV4): tách theo dấu phẩy và chuẩn hóa bằng một bộ
-   quy tắc cố định chỉ phục vụ phép đo. Mỗi trường chấm **toàn bộ** danh mục
-   bằng cả hai phương pháp, không TV1, không N-gram, không Top-K và không bỏ
-   qua trường khớp exact. Phép đo này dành cho định dạng public ba đoạn.
-2. **`pipeline`** (cần TV1, TV2 và reranker đang chạy): TV1 chuẩn bị → TV2
-   lấy Top-K cho trường chưa khớp → TV3 hoặc TV4 chấm → TV1 chọn kết quả.
-   Hai lượt dùng cùng quy tắc và K. Thời gian tính cả xử lý trong `process()`;
-   không tính đọc file hay khởi tạo module.
+Unit test của khung chạy được ngay bằng module giả lập. Bộ public của đề đã
+có trong `data/`: `public.json` và ba file `public_list_street.txt`,
+`public_list_ward.txt`, `public_list_province.txt`. Không cần tải hay giải nén
+thêm. Script tự tìm danh mục cạnh `public.json`. `address` là đầu vào;
+`result` chỉ dùng để chấm.
+
+### Phần 1: So sánh TV3 và TV4, không lọc ứng viên
+
+Sau khi có cả hai reranker, chạy:
+
+```powershell
+py -3 -B benchmark_public.py data/public.json --mode rerank --output rerank-report.json
+```
+
+Hai phương pháp nhận cùng truy vấn đã tách theo dấu phẩy và chuẩn hóa bằng
+quy tắc cố định. Mỗi trường được so với **toàn bộ danh mục**: không gọi TV1,
+TV2, không N-gram, không Top-K và không bỏ qua trường khớp exact.
+
+### Phần 2: So sánh hai cấu hình toàn pipeline
+
+Sau khi có TV1, TV2 và cả hai reranker, chạy:
+
+```powershell
+py -3 -B benchmark_public.py data/public.json --mode pipeline --k 20 --output pipeline-report.json
+```
+
+TV1 chuẩn bị → TV2 lấy Top-K cho trường chưa khớp → TV3 hoặc TV4 chấm → TV1
+chọn kết quả. Hai lượt dùng cùng quy tắc và K. Thời gian tính cả xử lý trong
+`process()`, không tính đọc file hay khởi tạo module.
 
 Cả hai chế độ mặc định chạy TV3 và TV4; chọn `--method tv3` hoặc `--method tv4`
-nếu mới có một PR. Báo cáo gồm accuracy từng trường, đúng cả địa chỉ, thời
+nếu mới có một reranker. Nếu module cần thiết vẫn là khung, chương trình báo
+`ComponentNotReady`; có dữ liệu không thay thế được thuật toán còn thiếu.
+Báo cáo gồm accuracy từng trường, đúng cả địa chỉ, thời
 gian trung bình/P95/tối đa và danh sách sai khi dùng `--output`. Đây không phải
 điểm notebook chấm chính thức. Unit test của khung dùng thành phần giả lập
 để kiểm tra luồng; không dùng chúng làm kết quả so sánh phương pháp.
