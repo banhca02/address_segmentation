@@ -439,7 +439,7 @@ class AddressPreprocessor:
         text = unicodedata.normalize("NFC", raw).strip()
         if not text or not _DISTRICT_SEGMENT_RE.match(text):
             return False
-        return not self._has_direct_or_alias_match(text, "ward")
+        return not any(self._has_direct_or_alias_match(text, field) for field in FIELDS)
 
     def exact_match(self, text: str, field: Field) -> list[str]:
         if not text or not text.strip():
@@ -828,10 +828,11 @@ class AddressPreprocessor:
         while len(parts) > 1 and _COUNTRY_SEGMENT_RE.match(parts[-1]):
             parts.pop()
 
+        if len(parts) <= 3:
+            parts = [part for part in parts if not self._is_district_segment(part)]
+
         if len(parts) == 3:
             p0, p1, p2 = parts
-            if self._is_district_segment(p1):
-                return [{"street": p0, "ward": "", "province": p2}]
             return [{"street": p0, "ward": p1, "province": p2}]
 
         non_empty = [p for p in parts if p]

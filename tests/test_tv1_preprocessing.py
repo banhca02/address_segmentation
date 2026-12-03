@@ -250,5 +250,22 @@ class Tv1PreprocessingTests(unittest.TestCase):
                     self.assertEqual(sol.process(addr), expected)
 
 
+    def test_district_segments_do_not_fill_missing_fields(self):
+        catalog = {**CATALOG, "province": (*CATALOG["province"], "Quảng Trị")}
+        cases = (
+            ("P. Quy Nhon, Quan 1, TP. Gia Lai", "", "Quy Nhơn", "Gia Lai"),
+            ("12 Ly Thuong Kiet, P. Quy Nhon, Quan 1", "Lý Thường Kiệt", "Quy Nhơn", ""),
+            ("12 Ly Thuong Kiet, Quan 10", "Lý Thường Kiệt", "", ""),
+            ("Quan 1,", "", "", ""),
+        )
+        for method in ("tv3", "tv4"):
+            sol = Solution.from_catalog(catalog, method, k=20)
+            for address, street, ward, province in cases:
+                with self.subTest(method=method, address=address):
+                    self.assertEqual(sol.process(address), {
+                        "street": street, "ward": ward, "province": province,
+                    })
+
+
 if __name__ == "__main__":
     unittest.main()
